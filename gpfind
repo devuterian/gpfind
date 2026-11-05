@@ -12,6 +12,7 @@ google-photos-sync(github.com/trialuser/google-photos-sync)의 비공식 웹 API
   gpfind share --album "앨범 제목" [--collab] [--location] [--account N]   앨범 공유 링크 만들기
   gpfind unshare --album "앨범 제목" [--yes] [--account N]   공유 링크 끄기
   gpfind album-delete --album "앨범 제목" [--yes] [--account N]   앨범 삭제 (사진은 남음)
+  gpfind album-delete --match "DSLR (" [--yes] [--account N]   제목에 그 글자가 들어간 앨범 전부 삭제
   gpfind logout                     로그인 정보 지우기
 
 날짜는 이 맥의 시간대 기준 촬영일(끝 날짜 포함). --name은 파일 이름 앞부분, 대소문자 무시.
@@ -36,6 +37,13 @@ LINK_PREFIX = "https://photos.app.goo.gl/"
 
 class Fail(Exception):
     """사용자에게 그대로 보여줄 오류."""
+
+
+class Rejected(Fail):
+    """Google이 요청을 거절함(응답 오류 코드). code는 [13] 같은 목록."""
+    def __init__(self, msg, code):
+        super().__init__(msg)
+        self.code = code
 
 
 def login():
@@ -119,7 +127,7 @@ def call(c, rpc_id, data, *, write=False):
         if env[2] is None:
             code = env[5] if len(env) > 5 else None
             if code:
-                raise Fail(f"Google이 {rpc_id} 요청을 거절했어요(오류 코드 {code}).")
+                raise Rejected(f"Google이 {rpc_id} 요청을 거절했어요(오류 코드 {code}).", code)
             return None
         try:
             return json.loads(env[2])
@@ -424,10 +432,24 @@ def unshare(a):
     print("링크 공유 끔", flush=True)
 
 
+def trash_keys(c):
+    # 휴지통 목록(zy0IHe)의 미디어 키 전부.
+    keys, page_id = set(), None
+    for _ in range(100):
+        t = call(c, "zy0IHe", [page_id]) or []
+        keys |= {it[0] for it in ((t[0] if t else None) or []) if it}
+        page_id = t[1] if len(t) > 1 else None
+        if not page_id:
+            break
+    return keys
+
+
 def album_delete(a):
     # 앨범 > 옵션 더보기 > 앨범 삭제(nV6Qv). 앨범만 없어지고 사진·동영상은 라이브러리에 남는다.
     c = client(a.account)
     print("계정:", c.email, flush=True)
+    if a.match:
+        return album_delete_match(c, a)
     al = pick_album(all_albums(c), a.album)
     require_mine(c, al)
     keys = {it.media_key for it in c.iter_album_items(al.media_key, al.auth_key) if it.media_key}
@@ -443,16 +465,72 @@ def album_delete(a):
     call(c, "nV6Qv", [None, None, [[al.base_key, None, 1]]], write=True)
     if any(x.media_key in (al.media_key, al.base_key) for x in all_albums(c)):
         raise Fail("삭제 요청은 보냈지만 앨범이 아직 보여요. Google 포토 웹에서 확인하세요.")
-    trashed, page_id = set(), None
-    for _ in range(100):
-        t = call(c, "zy0IHe", [page_id]) or []
-        trashed |= keys & {it[0] for it in ((t[0] if t else None) or []) if it}
-        page_id = t[1] if len(t) > 1 else None
-        if not page_id:
-            break
+    trashed = keys & trash_keys(c)
     if trashed:
         raise Fail(f"앨범은 지웠지만 안에 있던 항목 {len(trashed)}개가 휴지통에 있어요. photos.google.com/trash 에서 복원하세요.")
     print("앨범 삭제 완료 (사진·동영상은 그대로)", flush=True)
+
+
+def album_delete_match(c, a):
+    # 제목에 --match 글자가 들어간 앨범을 한 번에 지운다. 앨범 목록은 처음과 끝에 한 번씩만 읽는다.
+    hits = [al for al in all_albums(c) if a.match in (al.title or "")]
+    hits.sort(key=lambda x: (x.title or "").lower())
+    if not hits:
+        raise Fail(f"제목에 '{a.match}'이(가) 들어간 앨범이 없어요.")
+    for al in hits:
+        print(f"{al.title}\t{al.item_count}개\t{al.link or '-'}\t{al.media_key}", flush=True)
+    shared = sum(1 for al in hits if al.link)
+    print(f"제목에 '{a.match}'이(가) 들어간 앨범 {len(hits)}개" + (f" (공유 링크 있음 {shared}개)" if shared else ""), flush=True)
+    print("앨범만 지워지고 안에 있던 사진·동영상은 라이브러리에 남아요. 앨범 삭제는 되돌릴 수 없어요.", flush=True)
+    if not a.yes:
+        print("지우려면 --yes를 붙여서 다시 실행하세요.", flush=True)
+        return
+    before = trash_keys(c)
+    done, skipped, failed, fails_in_row = [], [], [], 0
+    for n, al in enumerate(hits, 1):
+        head, t0 = f"[{n}/{len(hits)}] {n * 100 // len(hits)}%", time.time()
+        try:
+            require_mine(c, al)
+        except Fail as e:
+            skipped.append(al)
+            print(f"{head} 건너뜀\t{al.title}\t{al.media_key}\t{e}", flush=True)
+            continue
+        # 큰 앨범을 지운 직후엔 Google이 [13](내부 오류)으로 거절할 때가 많다. 거절된 삭제는 반영되지 않으므로
+        # 기다렸다가 같은 앨범에 다시 보낸다(이미 지워졌어도 해가 없다).
+        for wait in (30, 60, 120, 300, 600, 600, 600, 600, 600, None):  # 한 앨범에 최대 약 1시간
+            try:
+                call(c, "nV6Qv", [None, None, [[al.base_key, None, 1]]], write=True)
+                err = None
+                break
+            except Rejected as e:
+                err = e
+                if e.code != [13] or wait is None:
+                    break
+                print(f"{head} 거절됨 [13], {wait}초 뒤 다시\t{al.title}\t{al.media_key}", flush=True)
+                time.sleep(wait)
+            except Exception as e:
+                err = e
+                break
+        if err is None:
+            done.append(al)
+            fails_in_row = 0
+            print(f"{head} 삭제 ({time.time() - t0:.0f}초)\t{al.title}\t{al.media_key}", flush=True)
+        else:
+            failed.append(al)
+            fails_in_row += 1
+            print(f"{head} 실패\t{al.title}\t{al.media_key}\t{err}", flush=True)
+            if fails_in_row >= 2:
+                raise Fail(f"연속으로 2번 실패해서 멈췄어요. 지금까지 {len(done)}개 삭제. 잠시 후 같은 명령을 다시 실행하세요.")
+    left = {x.media_key for x in all_albums(c)}
+    still = [al for al in done if al.media_key in left or al.base_key in left]
+    new_trash = trash_keys(c) - before
+    print(f"삭제 {len(done) - len(still)}개, 건너뜀 {len(skipped)}개, 실패 {len(failed)}개", flush=True)
+    if still:
+        raise Fail(f"삭제 요청은 보냈지만 {len(still)}개가 아직 보여요. 같은 명령을 다시 실행하세요.")
+    if new_trash:
+        raise Fail(f"앨범은 지웠지만 그사이 휴지통에 항목 {len(new_trash)}개가 새로 생겼어요. photos.google.com/trash 에서 확인하세요.")
+    if failed:
+        raise Fail("실패한 앨범이 있어요. 같은 명령을 다시 실행하세요.")
 
 
 def main():
@@ -478,7 +556,10 @@ def main():
     sh.add_argument("--location", action="store_true", help="사진 촬영 장소도 공개 (기본: 숨김)")
     for name, helptext in (("unshare", "공유 링크 끄기"), ("album-delete", "앨범 삭제 (사진은 남음)")):
         x = sub.add_parser(name, parents=[acct], help=helptext)
-        x.add_argument("--album", required=True, help="정확한 앨범 제목이나 앨범 키")
+        target = x.add_mutually_exclusive_group(required=True) if name == "album-delete" else x
+        target.add_argument("--album", required=name != "album-delete", help="정확한 앨범 제목이나 앨범 키")
+        if name == "album-delete":
+            target.add_argument("--match", metavar="글자", help="제목에 이 글자가 들어간 앨범 전부 (대소문자 구분)")
         x.add_argument("--yes", action="store_true", help="이게 없으면 무엇이 바뀌는지만 보여줌")
     a = ap.parse_args()
 
