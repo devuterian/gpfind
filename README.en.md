@@ -85,7 +85,7 @@ For every file in the folder (recursive, hidden files skipped) it prints `있음
   - The web app turns on **collaboration** (people with the link can add photos) and **photo location sharing** when it creates a link. `gpfind share` creates it with both off. Use `--collab` and `--location` to turn them on. Comments are on, as on the web.
 - `unshare` turns link sharing off (the web's "Make private"). The old link stops working; sharing again makes a new link.
 - `album-delete` deletes only the album. Its photos and videos stay in your library. Afterwards it checks that the album is gone and that nothing went to the trash.
-- `album-delete --match TEXT` deletes every album whose title contains TEXT (case-sensitive). Run it without `--yes` first to check the list. It skips albums someone else created and stops after 2 failures in a row.
+- `album-delete --match TEXT` deletes every album whose title contains TEXT (case-sensitive). Run it without `--yes` first to check the list. It skips albums someone else created and stops after 2 failures in a row. After many deletions Google rejects them with error code `[13]` for a while; it waits and retries, and `--pause SECONDS` adds a break between albums.
 - Without `--yes`, `unshare` and `album-delete` only show what would change. They refuse shared albums someone else created (ones you only joined).
 - Requests that change Google Photos are never retried. If Google rejects one, the error code is shown and it stops.
 - There is no way to delete photos or videos themselves.

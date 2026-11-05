@@ -497,7 +497,8 @@ def album_delete_match(c, a):
             continue
         # 큰 앨범을 지운 직후엔 Google이 [13](내부 오류)으로 거절할 때가 많다. 거절된 삭제는 반영되지 않으므로
         # 기다렸다가 같은 앨범에 다시 보낸다(이미 지워졌어도 해가 없다).
-        for wait in (30, 60, 120, 300, 600, 600, 600, 600, 600, None):  # 한 앨범에 최대 약 1시간
+        # 30초부터 늘려서 30분 간격까지. 한 앨범이 약 12시간 넘게 막히면 실패로 친다.
+        for wait in (30, 60, 120, 300, 600, 1200) + (1800,) * 23 + (None,):
             try:
                 call(c, "nV6Qv", [None, None, [[al.base_key, None, 1]]], write=True)
                 err = None
@@ -515,6 +516,8 @@ def album_delete_match(c, a):
             done.append(al)
             fails_in_row = 0
             print(f"{head} 삭제 ({time.time() - t0:.0f}초)\t{al.title}\t{al.media_key}", flush=True)
+            if a.pause and n < len(hits):
+                time.sleep(a.pause)
         else:
             failed.append(al)
             fails_in_row += 1
@@ -560,6 +563,8 @@ def main():
         target.add_argument("--album", required=name != "album-delete", help="정확한 앨범 제목이나 앨범 키")
         if name == "album-delete":
             target.add_argument("--match", metavar="글자", help="제목에 이 글자가 들어간 앨범 전부 (대소문자 구분)")
+            x.add_argument("--pause", type=int, default=0, metavar="초",
+                           help="--match로 여러 개 지울 때 앨범 사이에 쉬는 시간 (Google이 자주 거절하면 늘리기)")
         x.add_argument("--yes", action="store_true", help="이게 없으면 무엇이 바뀌는지만 보여줌")
     a = ap.parse_args()
 
