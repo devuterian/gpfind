@@ -482,6 +482,7 @@ def album_delete_match(c, a):
     shared = sum(1 for al in hits if al.link)
     print(f"제목에 '{a.match}'이(가) 들어간 앨범 {len(hits)}개" + (f" (공유 링크 있음 {shared}개)" if shared else ""), flush=True)
     print("앨범만 지워지고 안에 있던 사진·동영상은 라이브러리에 남아요. 앨범 삭제는 되돌릴 수 없어요.", flush=True)
+    print("Google이 삭제를 거절하면 앨범마다 최대 약 12시간까지 기다렸다가 다시 시도해요.", flush=True)
     if not a.yes:
         print("지우려면 --yes를 붙여서 다시 실행하세요.", flush=True)
         return
