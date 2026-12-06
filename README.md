@@ -46,6 +46,9 @@ gpfind share --album "여행 2025"             # 공유 링크 만들기
 gpfind unshare --album "여행 2025" --yes     # 공유 링크 끄기
 gpfind album-delete --album "여행 2025" --yes  # 앨범 삭제 (사진은 남음)
 gpfind album-delete --match "DSLR (" --yes   # 제목에 그 글자가 들어간 앨범 전부 삭제
+gpfind locked --reauth                       # 잠금 폴더 항목 수·용량 (재인증 창이 한 번 뜸)
+gpfind locked --download /Volumes/외장/locked  # 잠금 폴더 원본 받기
+gpfind locked --download /Volumes/외장/locked --unlock --yes  # 받은 것만 잠금 해제
 gpfind logout
 ```
 
@@ -87,6 +90,14 @@ gpfind logout
 - `unshare`와 `album-delete`는 `--yes`가 없으면 무엇이 바뀌는지만 보여주고 끝난다. 다른 사람이 만든 공유 앨범(내가 참여만 한 것)은 바꾸지 않는다.
 - Google 포토를 바꾸는 요청은 실패해도 다시 보내지 않는다. Google이 거절하면 오류 코드를 보여주고 멈춘다.
 - 사진·동영상 자체를 지우는 기능은 없다.
+
+### 잠금 폴더 (`locked`)
+
+- 잠금 폴더는 Google 재인증(패스키나 비밀번호)을 통과해야 열린다. `--reauth`를 붙이면 Chromium 창이 떠서 한 번 승인하면 된다. 재인증이 끝나 Google이 거절하면(오류 코드 `[7]`) 멈추고 `--reauth`로 다시 하라고 알려준다.
+- 화면과 로그에는 개수, 용량, 성공·실패만 찍는다. 파일 이름과 미디어 키는 찍지 않는다.
+- `--download`는 받은 항목을 받는 폴더 안 숨김 파일 `.gpfind-locked-done`에 적어 두고, 다시 실행하면 그 항목은 건너뛴다. 이름이 같은 항목은 `_2`, `_3`을 붙여 저장한다. 받은 크기가 Google 포토 정보와 다르면 `크기 다름`을 띄우고 기록하지 않는다.
+- `--unlock`은 그 기록에 있는 항목, 즉 원본을 받아서 크기까지 맞은 것만 잠금 폴더에서 빼서 일반 라이브러리로 돌려놓는다. 그때부터 사진 목록과 검색에 보인다. `--yes`가 없으면 몇 개가 바뀌는지만 보여준다.
+- 재인증 창을 띄우면 Google이 로그인 쿠키를 바꾼다. `gpfind`가 받는 중일 때는 다른 Chromium 창(`login`, `--reauth`)을 띄우지 않는다.
 
 > [!CAUTION]
 > 비공식 내부 요청으로 Google 포토를 바꾸는 건 Google 약관상 자동화로 볼 수 있다. 앨범을 바꾸는 명령은 필요할 때만 쓰자.

@@ -46,6 +46,9 @@ gpfind share --album "Trip 2025"              # make a share link
 gpfind unshare --album "Trip 2025" --yes      # turn the share link off
 gpfind album-delete --album "Trip 2025" --yes # delete the album (photos stay)
 gpfind album-delete --match "DSLR (" --yes    # delete every album whose title contains this
+gpfind locked --reauth                        # Locked Folder item count and size (opens a re-auth window once)
+gpfind locked --download /Volumes/ext/locked  # download Locked Folder originals
+gpfind locked --download /Volumes/ext/locked --unlock --yes  # unlock only what was downloaded
 gpfind logout
 ```
 
@@ -89,6 +92,14 @@ For every file in the folder (recursive, hidden files skipped) it prints `있음
 - Without `--yes`, `unshare` and `album-delete` only show what would change. They refuse shared albums someone else created (ones you only joined).
 - Requests that change Google Photos are never retried. If Google rejects one, the error code is shown and it stops.
 - There is no way to delete photos or videos themselves.
+
+### Locked Folder (`locked`)
+
+- The Locked Folder opens only after Google re-authentication (passkey or password). With `--reauth` a Chromium window opens and you approve once. When the re-auth runs out and Google rejects requests (error code `[7]`), it stops and tells you to run it again with `--reauth`.
+- Output and logs show only counts, sizes and success or failure, never file names or media keys.
+- `--download` records each downloaded item in a hidden file `.gpfind-locked-done` inside the target folder and skips those on the next run. Items sharing a file name are saved as `_2`, `_3`. If a downloaded file's size differs from what Google Photos reports, it prints `크기 다름` (size differs) and does not record it.
+- `--unlock` moves only the recorded items (downloaded, size matched) out of the Locked Folder back into the regular library, where they show up in the photo grid and search. Without `--yes` it only shows how many would change.
+- Opening a re-auth window makes Google rotate the login cookies. Don't open another Chromium window (`login`, `--reauth`) while `gpfind` is downloading.
 
 > [!CAUTION]
 > Changing Google Photos through unofficial internal requests may count as automation under Google's terms. Use the album-changing commands only when you need them.
