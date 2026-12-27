@@ -141,3 +141,42 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(self.stdout.getvalue().splitlines()[1:], [
             "기간 안 항목 4개, 조건에 맞는 것 2개",
             "2025-01-01 00:00:00\t10\t한글.jpg", "2025-01-01 00:00:01\t10\tdSc.jpg"])
+
+    def test_album_batches_and_prints_unknown_fields(self):
+        album = SimpleNamespace(media_key="a", title="test", auth_key=None, link=None)
+        rows = [SimpleNamespace(media_key=str(n), timestamp=None, size=None, file_name=f"{n}.jpg")
+                for n in range(81)]
+        self.client.iter_album_items.return_value = rows
+        self.client.get_batch_media_info.side_effect = [rows[:80], rows[80:]]
+        with patch.object(gp, "all_albums", return_value=[album]):
+            gp.albums(SimpleNamespace(account=0, items="test"))
+        self.assertEqual(self.client.get_batch_media_info.call_count, 2)
+        self.client.get_batch_media_info.assert_called_with(["80"])
+        self.assertEqual(self.stdout.getvalue().splitlines()[1:],
+                         ["test\t81개\t-"] + [f"?\t?\t{n}.jpg" for n in range(81)])
+
+    def test_locked_summary_omits_names(self):
+        self.client.get_batch_media_info.return_value = [SimpleNamespace(size=20, file_name="private")]
+        with patch.object(gp, "locked_items", return_value={"x": "d", "y": "e"}):
+            gp.locked(SimpleNamespace(account=0, reauth=False, unlock=False, download=None))
+        self.client.get_batch_media_info.assert_called_once_with(["x", "y"])
+        self.assertEqual(self.stdout.getvalue().splitlines()[1:],
+                         ["잠금 폴더 항목 2개, 정보를 받은 것 1개, 총 용량 20B"])
+        self.assertIn("1개는 정보를 못 받아서", self.stderr.getvalue())
+
+    def test_unfiltered_search_limit_and_inclusive_end(self):
+        start = gp.dt.datetime(2025, 1, 1).timestamp()
+        rows = [SimpleNamespace(timestamp=start + n, file_name=f"{n}.jpg", media_key=str(n), size=10)
+                for n in (172800, 172799, 0)]
+        self.client.get_library_page.return_value = SimpleNamespace(
+            items=rows, next_page_id="more", last_item_timestamp=start)
+        self.client.get_batch_media_info.return_value = rows[1:]
+        with (patch.object(sys, "argv", ["gpfind", "search", "--from", "2025-01-01", "--to", "2025-01-02"]),
+              self.assertRaises(SystemExit) as error):
+            gp.main()
+        self.assertEqual(error.exception.code, 1)
+        self.assertIn("경고", self.stderr.getvalue())
+        self.assertEqual(self.client.get_library_page.call_count, 201)
+        self.client.get_batch_media_info.assert_called_once_with(["172799", "0"])
+        self.assertEqual(self.stdout.getvalue().splitlines()[-2:], [
+            "2025-01-01 00:00:00\t10\t0.jpg", "2025-01-02 23:59:59\t10\t172799.jpg"])

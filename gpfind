@@ -214,6 +214,19 @@ def fmt_size(n):
         n /= 1024
 
 
+def media_infos(c, keys):
+    return [item for o in range(0, len(keys), 80) for item in c.get_batch_media_info(keys[o:o + 80])]
+
+
+def sort_and_print_infos(infos):
+    from gpsync.util import unix_seconds
+    infos.sort(key=lambda i: unix_seconds(i.timestamp) or 0)
+    for i in infos:
+        t = unix_seconds(i.timestamp)
+        stamp = f"{dt.datetime.fromtimestamp(t):%Y-%m-%d %H:%M:%S}" if t else "?"
+        print(f"{stamp}\t{i.size or '?'}\t{i.file_name}", flush=True)
+
+
 def search(a):
     from gpsync.util import unix_seconds
     c = client(a.account)
@@ -224,10 +237,9 @@ def search(a):
     ts0 = next((i.timestamp for i in probe.items if i.timestamp), None)
     mult = 1_000_000 if ts0 and ts0 > 10**14 else 1000 if ts0 and ts0 > 10**11 else 1
 
-    keys, page_id, ts, pages, done = [], None, int(hi * mult), 0, False
-    while pages < 200:
+    keys, page_id, ts, done = [], None, int(hi * mult), False
+    for _ in range(200):
         p = c.get_library_page(timestamp=ts, page_id=page_id)
-        pages += 1
         old = False
         for it in p.items:
             t = unix_seconds(it.timestamp)
@@ -244,17 +256,11 @@ def search(a):
     if not done:
         print("경고: 기간 안 항목이 너무 많아서 최근 쪽 일부만 봤어요. --from/--to를 좁혀서 다시 실행하세요.", file=sys.stderr)
     keys = list(dict.fromkeys(keys))
-    infos = []
-    for o in range(0, len(keys), 80):
-        infos += c.get_batch_media_info(keys[o:o + 80])
-    stems = [s.upper() for s in (a.name or [])]
-    hits = [i for i in infos if not stems or any((i.file_name or "").upper().startswith(s) for s in stems)]
-    hits.sort(key=lambda i: unix_seconds(i.timestamp) or 0)
+    infos = media_infos(c, keys)
+    stems = tuple(s.upper() for s in (a.name or ()))
+    hits = [i for i in infos if not stems or (i.file_name or "").upper().startswith(stems)]
     print(f"기간 안 항목 {len(infos)}개, 조건에 맞는 것 {len(hits)}개", flush=True)
-    for i in hits:
-        t = unix_seconds(i.timestamp)
-        print(f"{dt.datetime.fromtimestamp(t):%Y-%m-%d %H:%M:%S}\t" if t else "?\t", end="")
-        print(f"{i.size or '?'}\t{i.file_name}", flush=True)
+    sort_and_print_infos(hits)
     if a.download and hits:
         download(c, a, hits)
     if not done:
@@ -503,9 +509,7 @@ def locked(a):
     if a.unlock:
         # 잠금 해제는 받기를 하지 않고, 받는 폴더의 기록과 디스크의 파일만 본다.
         return locked_unlock(c, a, keys)
-    infos, kl = [], list(keys)
-    for o in range(0, len(kl), 80):
-        infos += c.get_batch_media_info(kl[o:o + 80])
+    infos = media_infos(c, list(keys))
     size = sum(i.size or 0 for i in infos)
     print(f"잠금 폴더 항목 {len(keys)}개, 정보를 받은 것 {len(infos)}개, 총 용량 {fmt_size(size)}", flush=True)
     if len(infos) < len(keys):
@@ -616,17 +620,11 @@ def albums(a):
             print(f"{al.title or '(제목 없음)'}\t{al.item_count}개\t{al.link or '-'}\t{al.media_key}", flush=True)
         print(f"앨범 {len(found)}개", flush=True)
         return
-    from gpsync.util import unix_seconds
     al = pick_album(found, a.items)
     keys = [it.media_key for it in c.iter_album_items(al.media_key, al.auth_key) if it.media_key]
-    infos = []
-    for o in range(0, len(keys), 80):
-        infos += c.get_batch_media_info(keys[o:o + 80])
-    infos.sort(key=lambda i: unix_seconds(i.timestamp) or 0)
+    infos = media_infos(c, keys)
     print(f"{al.title}\t{len(infos)}개\t{al.link or '-'}", flush=True)
-    for i in infos:
-        t = dt.datetime.fromtimestamp(unix_seconds(i.timestamp)) if unix_seconds(i.timestamp) else None
-        print(f"{t:%Y-%m-%d %H:%M:%S}\t{i.size or '?'}\t{i.file_name}" if t else f"?\t{i.size or '?'}\t{i.file_name}", flush=True)
+    sort_and_print_infos(infos)
 
 
 def share(a):
