@@ -120,30 +120,52 @@ def call(c, rpc_id, data, *, write=False):
             if write and (r.status_code >= 500 or r.status_code == 429):
                 raise Fail(f"{rpc_id} 요청에 Google이 HTTP {r.status_code}로 답해서 바뀌었는지 알 수 없어요. Google 포토 웹에서 확인하세요.")
             raise Fail(f"{rpc_id} 요청이 실패했어요(HTTP {r.status_code}).")
-        try:
-            env = next((json.loads(line)[0] for line in r.text.split("\n") if "wrb.fr" in line), None)
-        except (ValueError, IndexError) as e:
-            raise Fail(f"{rpc_id} 응답을 읽을 수 없어요({e}).")
-        if env is None:
+        text = r.text
+        if "wrb.fr" not in text:
             raise SessionExpired("응답에 wrb.fr 없음")
-        if env[2] is None:
-            code = env[5] if len(env) > 5 else None
-            if code:
-                raise Rejected(f"Google이 {rpc_id} 요청을 거절했어요(오류 코드 {code}).", code)
-            return None
         try:
-            return json.loads(env[2])
-        except ValueError as e:
+            env = next((row for line in text.split("\n") if "wrb.fr" in line
+                        for row in json.loads(line) if isinstance(row, list) and row[:2] == ["wrb.fr", rpc_id]), None)
+            if env is None:
+                raise Fail(f"{rpc_id} 요청에 맞는 응답이 없어요.")
+            if env[2] is not None:
+                return json.loads(env[2])
+            code = env[5] if len(env) > 5 else None
+            if not code:
+                return None
+            if not isinstance(code, list) or not all(type(n) is int for n in code):
+                raise Fail(f"{rpc_id} 응답의 오류 코드를 읽을 수 없어요.")
+            raise Rejected(f"Google이 {rpc_id} 요청을 거절했어요(오류 코드 {code}).", code)
+        except (ValueError, IndexError, TypeError) as e:
             raise Fail(f"{rpc_id} 응답을 읽을 수 없어요({e}).")
+
+
+def list_pages(c, rpc_id, *params, token_first=False, limit=None):
+    # 일부만 읽은 목록으로 삭제나 잠금 해제 결과를 판정하지 않는다.
+    page, seen = None, set()
+    while True:
+        raw = call(c, rpc_id, [page, *params]) or []
+        if not isinstance(raw, list):
+            raise Fail(f"{rpc_id} 목록 응답을 읽을 수 없어요.")
+        first = raw[0] if raw else None
+        second = raw[1] if len(raw) > 1 else None
+        page, rows = (first, second) if token_first else (second, first)
+        if rows is not None and not isinstance(rows, list):
+            raise Fail(f"{rpc_id} 목록 항목을 읽을 수 없어요.")
+        yield rows or []
+        if not page:
+            return
+        if not isinstance(page, (str, int)) or page in seen or (limit and len(seen) + 1 >= limit):
+            raise Fail(f"{rpc_id} 목록을 끝까지 읽지 못했어요. 잠시 후 다시 실행하세요.")
+        seen.add(page)
 
 
 def all_albums(c):
     import json
     from gpsync.parser import Album
-    albums, page_id = [], None
-    while True:
-        raw = call(c, "Z5xsfc", [page_id, None, None, None, 1, None, None, 100, [2], 5]) or []
-        for item in (raw[0] if raw else None) or []:
+    albums = []
+    for rows in list_pages(c, "Z5xsfc", None, None, None, 1, None, None, 100, [2], 5):
+        for item in rows:
             al = Album.from_data(item)
             s = json.dumps(item)
             i = s.find(LINK_PREFIX)
@@ -154,9 +176,7 @@ def all_albums(c):
             shared = bool(al.is_shared or al.link)
             al.base_key = base if shared and isinstance(base, str) and base.startswith("AF1Qip") else al.media_key
             albums.append(al)
-        page_id = raw[1] if len(raw) > 1 else None
-        if not page_id:
-            return albums
+    return albums
 
 
 def require_mine(c, al):
@@ -198,8 +218,8 @@ def search(a):
     from gpsync.util import unix_seconds
     c = client(a.account)
     print("계정:", c.email, flush=True)
-    lo = dt.datetime.fromisoformat(a.date_from).astimezone().timestamp()
-    hi = (dt.datetime.fromisoformat(a.date_to or a.date_from) + dt.timedelta(days=1)).astimezone().timestamp()
+    lo = dt.datetime.combine(a.date_from, dt.time.min).timestamp()
+    hi = dt.datetime.combine(a.date_to + dt.timedelta(days=1), dt.time.min).timestamp()
     probe = c.get_library_page()
     ts0 = next((i.timestamp for i in probe.items if i.timestamp), None)
     mult = 1_000_000 if ts0 and ts0 > 10**14 else 1000 if ts0 and ts0 > 10**11 else 1
@@ -259,15 +279,23 @@ def read_locked_done(out):
 def write_locked_done(out, rec, key=None):
     # key가 있으면 그 줄만 덧붙이고, 없으면 통째로 다시 쓴다. 다른 사람이 못 읽게 600으로 만든다.
     f = out / LOCKED_DONE
-    rows = [key] if key else list(rec)
-    target = f if key else f.with_name(f.name + ".tmp")
-    fd = os.open(target, os.O_WRONLY | os.O_CREAT | (os.O_APPEND if key else os.O_TRUNC), 0o600)
-    with os.fdopen(fd, "a" if key else "w") as h:
-        for k in rows:
-            size, name, status = rec[k]
-            h.write(f"{k}\t{size or ''}\t{name or ''}\t{status}\n")
-    if not key:
-        os.replace(target, f)
+    if key:
+        fd = os.open(f, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        stream = os.fdopen(fd, "a")
+    else:
+        import tempfile
+        stream = tempfile.NamedTemporaryFile(mode="w", dir=out, prefix=f.name + ".", delete=False)
+    try:
+        with stream as h:
+            for k in ([key] if key else rec):
+                size, name, status = rec[k]
+                h.write(f"{k}\t{size or ''}\t{name or ''}\t{status}\n")
+        if not key:
+            os.replace(stream.name, f)
+    except BaseException:
+        if not key:
+            Path(stream.name).unlink(missing_ok=True)
+        raise
 
 
 def on_disk(out, size, name):
@@ -419,16 +447,11 @@ def download(c, a, hits, locked=False):
 def locked_items(c):
     # 잠금 폴더 목록(nMFwOc): 응답 [다음 페이지, [항목...]], 항목 [미디어 키, 썸네일, 촬영시각, 중복 키, ...]. 100개씩.
     # {미디어 키: 중복 키}를 돌려준다. 중복 키는 잠금 해제(Pp2Xxe)에 쓴다.
-    items, page, seen = {}, None, set()
-    for _ in range(500):
-        r = call(c, "nMFwOc", [page]) or []
-        for it in (r[1] if len(r) > 1 else None) or []:
+    items = {}
+    for rows in list_pages(c, "nMFwOc", token_first=True, limit=500):
+        for it in rows:
             if it and it[0]:
                 items[it[0]] = it[3] if len(it) > 3 else None
-        page = r[0] if r else None
-        if not page or page in seen:
-            break
-        seen.add(page)
     return items
 
 
@@ -667,13 +690,9 @@ def unshare(a):
 
 def trash_keys(c):
     # 휴지통 목록(zy0IHe)의 미디어 키 전부.
-    keys, page_id = set(), None
-    for _ in range(100):
-        t = call(c, "zy0IHe", [page_id]) or []
-        keys |= {it[0] for it in ((t[0] if t else None) or []) if it}
-        page_id = t[1] if len(t) > 1 else None
-        if not page_id:
-            break
+    keys = set()
+    for rows in list_pages(c, "zy0IHe", limit=100):
+        keys.update(it[0] for it in rows if it)
     return keys
 
 
@@ -806,6 +825,18 @@ def main():
     lk.add_argument("--unlock", action="store_true", help="--download 폴더에 원본이 받아진 항목을 잠금 해제 (--yes 없으면 개수만 보여줌)")
     lk.add_argument("--yes", action="store_true", help="--unlock을 실제로 실행")
     a = ap.parse_args()
+    if a.cmd == "search":
+        try:
+            a.date_from = dt.date.fromisoformat(a.date_from)
+            a.date_to = dt.date.fromisoformat(a.date_to) if a.date_to is not None else a.date_from
+        except ValueError:
+            ap.error("--from과 --to는 YYYY-MM-DD 형식으로 입력하세요.")
+        if a.date_from > a.date_to:
+            ap.error("--to는 --from과 같거나 더 늦은 날짜여야 해요.")
+        if a.date_to == dt.date.max:
+            ap.error("9999-12-31은 검색 종료일로 쓸 수 없어요.")
+    if a.cmd == "album-delete" and a.pause < 0:
+        ap.error("--pause는 0초 이상이어야 해요.")
     if a.cmd == "locked" and a.unlock and not a.download:
         ap.error("--unlock은 원본을 받은 --download 폴더와 같이 써야 해요.")
 
